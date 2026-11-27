@@ -1,43 +1,100 @@
-
+import argparse
 import csv
-from collections import Counter
+from datetime import datetime
+from pathlib import Path
 
-patente_correcta = "7772EM-2"
+from ultralytics import YOLO
 
-total = 0
-correctas = 0
-lecturas = Counter()
 
-with open(
-    "detecciones.csv",
-    "r",
-    newline="",
-    encoding="utf-8-sig"
-) as archivo:
+BASE_DIR = Path(__file__).resolve().parent
+DATASET = BASE_DIR / "datasets" / "license_plate_recognition" / "data.yaml"
+RUNS_DIR = BASE_DIR / "runs" / "detect"
+CSV_RESULTADOS = RUNS_DIR / "comparacion_test.csv"
 
-    reader = csv.DictReader(archivo)
 
-    for fila in reader:
-        patente = fila["patente"].strip().upper()
+def encontrar_modelos():
+    found = []
+    for prefix in ("yolov8n", "yolov8s"):
+        found.extend(sorted(RUNS_DIR.glob(f"{prefix}*/weights/best.pt")))
+    return found
 
-        total += 1
-        lecturas[patente] += 1
 
-        if patente == patente_correcta:
-            correctas += 1
+def main():
+    parser = argparse.ArgumentParser(
+        description="Evalúa modelos YOLO usando el split test del dataset."
+    )
+    parser.add_argument(
+        "--modelos",
+        type=Path,
+        nargs="+",
+        help="Uno o más archivos best.pt; por defecto busca YOLOv8n y YOLOv8s en runs/detect.",
+    )
+    args = parser.parse_args()
 
-incorrectas = total - correctas
+    if not DATASET.is_file():
+        parser.error(f"No se encontró la configuración del dataset: {DATASET}")
 
-print("Evaluación del sistema")
-print("----------------------")
-print(f"Total de lecturas: {total}")
-print(f"Lecturas correctas: {correctas}")
-print(f"Lecturas incorrectas: {incorrectas}")
+    model_paths = args.modelos or encontrar_modelos()
+    if not model_paths:
+        parser.error("No se encontraron best.pt. Entrená los modelos o indicá --modelos.")
+    for model_path in model_paths:
+        if not model_path.is_file():
+            parser.error(f"No se encontró el modelo: {model_path}")
 
-if total > 0:
-    porcentaje = correctas / total * 100
-    print(f"Porcentaje exacto: {porcentaje:.2f}%")
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    CSV_RESULTADOS.parent.mkdir(parents=True, exist_ok=True)
+    write_header = not CSV_RESULTADOS.exists()
 
-print("\nLas 5 lecturas más frecuentes:")
-for patente, cantidad in lecturas.most_common(5):
-    print(f"{patente!r}: {cantidad} veces")
+    with CSV_RESULTADOS.open("a", newline="", encoding="utf-8") as csv_file:
+        writer = csv.DictWriter(
+            csv_file,
+            fieldnames=[
+                "fecha_evaluacion",
+                "modelo",
+                "precision",
+                "recall",
+                "mAP50",
+                "mAP50-95",
+            ],
+        )
+        if write_header:
+            writer.writeheader()
+
+        for model_path in model_paths:
+            print(f"\nEvaluando en test: {model_path}")
+            model = YOLO(str(model_path))
+            metrics = model.val(
+                data=str(DATASET),
+                split="test",
+                imgsz=640,
+                batch=8,
+                device="cpu",
+                project=str(RUNS_DIR),
+                name=f"test_{model_path.parent.parent.name}",
+                exist_ok=False,
+            )
+
+            precision = float(metrics.box.mp)
+            recall = float(metrics.box.mr)
+            map50 = float(metrics.box.map50)
+            map5095 = float(metrics.box.map)
+            print(
+                f"Precision={precision:.4f} | Recall={recall:.4f} | "
+                f"mAP50={map50:.4f} | mAP50-95={map5095:.4f}"
+            )
+            writer.writerow(
+                {
+                    "fecha_evaluacion": datetime.now().isoformat(timespec="seconds"),
+                    "modelo": str(model_path),
+                    "precision": precision,
+                    "recall": recall,
+                    "mAP50": map50,
+                    "mAP50-95": map5095,
+                }
+            )
+
+    print(f"\nComparación guardada en: {CSV_RESULTADOS}")
+
+
+if __name__ == "__main__":
+    main()
