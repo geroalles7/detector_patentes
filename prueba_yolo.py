@@ -1,110 +1,52 @@
+import argparse
+from pathlib import Path
 
-import cv2
-import pytesseract
 from ultralytics import YOLO
 
-# Configurar Tesseract
-pytesseract.pytesseract.tesseract_cmd = (
-    r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-)
 
-# Cargar el modelo YOLO
-model = YOLO("modelos/alpr_26n.pt")
+BASE_DIR = Path(__file__).resolve().parent
+MODELO_DEFAULT = BASE_DIR / "runs" / "detect" / "yolov8n" / "weights" / "best.pt"
 
-# Cargar un frame del video
-image = cv2.imread("frame_600.jpg")
 
-if image is None:
-    raise FileNotFoundError("No se pudo cargar frame_600.jpg")
+def main():
+    parser = argparse.ArgumentParser(description="Prueba la detección de patentes en una imagen.")
+    parser.add_argument("--modelo", type=Path, default=MODELO_DEFAULT)
+    parser.add_argument("--imagen", type=Path, required=True, help="Imagen a procesar")
+    parser.add_argument("--conf", type=float, default=0.25, help="Confianza mínima (0 a 1)")
+    args = parser.parse_args()
 
-# Detectar la patente
-results = model.predict(
-    source=image,
-    imgsz=640,
-    conf=0.25,
-    verbose=False
-)
+    if not 0 <= args.conf <= 1:
+        parser.error("--conf debe estar entre 0 y 1")
+    if not args.modelo.is_file():
+        parser.error(f"No se encontró el modelo: {args.modelo}")
+    if not args.imagen.is_file():
+        parser.error(f"No se encontró la imagen: {args.imagen}")
 
-for result in results:
-    for box in result.boxes:
+    model = YOLO(str(args.modelo))
+    results = model.predict(
+        source=str(args.imagen),
+        imgsz=640,
+        conf=args.conf,
+        device="cpu",
+        show=True,
+        show_labels=True,
+        show_conf=True,
+        save=True,
+        project=str(BASE_DIR / "runs" / "detect"),
+        name="prueba_imagen",
+        exist_ok=False,
+    )
 
-        # Obtener las coordenadas de la patente
-        x1, y1, x2, y2 = map(
-            int, box.xyxy[0].tolist()
-        )
+    for result in results:
+        for box in result.boxes:
+            x1, y1, x2, y2 = (int(value) for value in box.xyxy[0].tolist())
+            confidence = float(box.conf[0])
+            print(
+                f"Patente: ({x1}, {y1}, {x2}, {y2}), "
+                f"confianza={confidence:.3f}"
+            )
+    print(f"Imagen anotada guardada en: {model.predictor.save_dir}")
 
-        # Recortar la patente
-        plate = image[y1:y2, x1:x2]
 
-        if plate.size == 0:
-            continue
-
-        # Convertir a escala de grises
-        gray = cv2.cvtColor(
-            plate, cv2.COLOR_BGR2GRAY
-        )
-
-        # Ampliar la imagen
-        enlarged = cv2.resize(
-            gray,
-            None,
-            fx=3,
-            fy=3,
-            interpolation=cv2.INTER_CUBIC
-        )
-
-        # Aplicar umbralización de Otsu
-        _, binary = cv2.threshold(
-            enlarged,
-            0,
-            255,
-            cv2.THRESH_BINARY + cv2.THRESH_OTSU
-        )
-
-        # Reconocer los caracteres
-        config = (
-            "--psm 13 "
-            "-c tessedit_char_whitelist="
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
-        )
-
-        text = pytesseract.image_to_string(
-            binary,
-            config=config
-        ).strip()
-
-        # Mostrar el resultado
-        confidence = float(box.conf[0])
-
-        print(f"Confianza YOLO: {confidence:.2f}")
-        print(f"Patente reconocida: {text!r}")
-
-        # Dibujar la detección
-        cv2.rectangle(
-            image,
-            (x1, y1),
-            (x2, y2),
-            (0, 255, 0),
-            3
-        )
-
-        cv2.putText(
-            image,
-            text if text else "Sin lectura",
-            (x1, max(y1 - 10, 25)),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.8,
-            (0, 255, 0),
-            2
-        )
-
-        # Guardar las imágenes para revisarlas
-        cv2.imwrite("patente_yolo.jpg", plate)
-        cv2.imwrite("patente_yolo_otsu.jpg", binary)
-
-# Guardar y mostrar el frame
-cv2.imwrite("frame_yolo_ocr.jpg", image)
-
-cv2.imshow("Deteccion y OCR", image)
-cv2.waitKey(0)
-cv2.destroyAllWindows()
+if __name__ == "__main__":
+    main()

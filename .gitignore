@@ -1,1 +1,94 @@
-/.venv
+
+# =========================
+# Entornos virtuales
+# =========================
+venv/
+.venv/
+env/
+ENV/
+
+# =========================
+# Python
+# =========================
+__pycache__/
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+~$*
+*.log
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# =========================
+# IDE y editores
+# =========================
+.vscode/
+.idea/
+*.code-workspace
+
+# =========================
+# Jupyter Notebook
+# =========================
+.ipynb_checkpoints/
+
+# =========================
+# Modelos YOLO
+# =========================
+*.pt
+*.onnx
+*.engine
+*.torchscript
+
+# =========================
+# Resultados y ejecuciones
+# =========================
+runs/
+results/
+resultados/
+output/
+outputs/
+detecciones.csv
+
+# =========================
+# Videos e imágenes de prueba
+# =========================
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.m4v
+*.mpeg
+*.mpg
+*.webm
+*.wmv
+*.mts
+
+# =========================
+# Datasets
+# =========================
+dataset/
+datasets/
+data/
+
+# =========================
+# Logs
+# =========================
+*.log
+
+# =========================
+# Variables de entorno
+# =========================
+.env
+.env.*
+
+# =========================
+# Sistema operativo
+# =========================
+.DS_Store
+Thumbs.db
+desktop.ini

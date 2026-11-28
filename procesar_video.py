@@ -1,140 +1,112 @@
+import argparse
+from pathlib import Path
 
 import cv2
-import csv
-import pytesseract
 from ultralytics import YOLO
 
-# Configurar Tesseract
-pytesseract.pytesseract.tesseract_cmd = (
-    r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-)
 
-# Cargar el modelo YOLO
-model = YOLO("modelos/alpr_26n.pt")
+BASE_DIR = Path(__file__).resolve().parent
+MODELO_DEFAULT = BASE_DIR / "runs" / "detect" / "yolov8n" / "weights" / "best.pt"
 
-# Abrir el video
-video = cv2.VideoCapture("video.mp4")
 
-if not video.isOpened():
-    raise FileNotFoundError("No se pudo abrir video.mp4")
+def ruta_salida_unica(requested_path):
+    requested_path.parent.mkdir(parents=True, exist_ok=True)
+    if not requested_path.exists():
+        return requested_path
 
-# Obtener datos del video
-fps = video.get(cv2.CAP_PROP_FPS)
-total_frames = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
-
-print(f"FPS: {fps:.2f}")
-print(f"Total de frames: {total_frames}")
-
-# Crear el archivo CSV
-with open(
-    "detecciones.csv",
-    "w",
-    newline="",
-    encoding="utf-8"
-) as archivo_csv:
-
-    writer = csv.writer(archivo_csv)
-
-    writer.writerow([
-        "frame",
-        "tiempo_segundos",
-        "patente",
-        "confianza_yolo"
-    ])
-
-    numero_frame = 0
-
-    while True:
-        # Leer el siguiente frame
-        ret, frame = video.read()
-
-        if not ret:
-            break
-
-        # Detectar patentes en el frame
-        results = model.predict(
-            source=frame,
-            imgsz=640,
-            conf=0.25,
-            verbose=False
+    for number in range(2, 10000):
+        candidate = requested_path.with_name(
+            f"{requested_path.stem}_{number}{requested_path.suffix}"
         )
+        if not candidate.exists():
+            return candidate
+    raise FileExistsError(f"No se encontró un nombre de salida libre para {requested_path}")
 
-        for result in results:
-            for box in result.boxes:
 
-                # Coordenadas de la patente
-                x1, y1, x2, y2 = map(
-                    int, box.xyxy[0].tolist()
-                )
+def main():
+    parser = argparse.ArgumentParser(description="Detecta patentes en un video.")
+    parser.add_argument("--modelo", type=Path, default=MODELO_DEFAULT)
+    parser.add_argument("--video", type=Path, required=True, help="Video de entrada")
+    parser.add_argument("--salida", type=Path, help="Video de salida (MP4)")
+    parser.add_argument("--conf", type=float, default=0.25, help="Confianza mínima (0 a 1)")
+    parser.add_argument("--mostrar", action="store_true", help="Mostrar los fotogramas")
+    args = parser.parse_args()
 
-                # Recortar la patente
-                plate = frame[y1:y2, x1:x2]
+    if not 0 <= args.conf <= 1:
+        parser.error("--conf debe estar entre 0 y 1")
+    if not args.modelo.is_file():
+        parser.error(f"No se encontró el modelo: {args.modelo}")
+    if not args.video.is_file():
+        parser.error(f"No se encontró el video: {args.video}")
 
-                if plate.size == 0:
-                    continue
+    model = YOLO(str(args.modelo))
+    capture = cv2.VideoCapture(str(args.video))
+    if not capture.isOpened():
+        raise RuntimeError(f"No se pudo abrir el video: {args.video}")
 
-                # Convertir a escala de grises
-                gray = cv2.cvtColor(
-                    plate, cv2.COLOR_BGR2GRAY
-                )
+    fps = capture.get(cv2.CAP_PROP_FPS) or 25.0
+    width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    if width <= 0 or height <= 0:
+        capture.release()
+        raise RuntimeError(f"El video no tiene dimensiones válidas: {args.video}")
 
-                # Ampliar la imagen
-                enlarged = cv2.resize(
-                    gray,
-                    None,
-                    fx=3,
-                    fy=3,
-                    interpolation=cv2.INTER_CUBIC
-                )
+    default_output = BASE_DIR / "runs" / "detect" / "videos" / f"{args.video.stem}_detectado.mp4"
+    output_path = ruta_salida_unica(args.salida or default_output)
+    writer = cv2.VideoWriter(
+        str(output_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
+    )
+    if not writer.isOpened():
+        capture.release()
+        raise RuntimeError(f"No se pudo crear el video de salida: {output_path}")
 
-                # Aplicar umbralización de Otsu
-                _, binary = cv2.threshold(
-                    enlarged,
-                    0,
-                    255,
-                    cv2.THRESH_BINARY + cv2.THRESH_OTSU
-                )
+    frame_number = 0
+    try:
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
 
-                # Reconocer los caracteres
-                config = (
-                    "--psm 13 "
-                    "-c tessedit_char_whitelist="
-                    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
-                )
-
-                patente = pytesseract.image_to_string(
-                    binary,
-                    config=config
-                ).strip()
-
-                if not patente:
-                    continue
-                
-                # Calcular el tiempo del video
-                tiempo = numero_frame / fps
-
-                # Confianza de la detección YOLO
-                confianza = float(box.conf[0])
-
-                # Guardar la detección
-                writer.writerow([
-                    numero_frame,
-                    round(tiempo, 2),
-                    patente,
-                    round(confianza, 2)
-                ])
-
-        numero_frame += 1
-
-        # Mostrar el progreso cada 100 frames
-        if numero_frame % 100 == 0:
-            print(
-                f"Procesados {numero_frame} "
-                f"de {total_frames} frames"
+            results = model.predict(
+                source=frame,
+                imgsz=640,
+                conf=args.conf,
+                device="cpu",
+                verbose=False,
             )
+            for result in results:
+                for box in result.boxes:
+                    x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                    confidence = float(box.conf[0])
+                    class_id = int(box.cls[0])
+                    class_name = result.names[class_id]
+                    cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                    cv2.putText(
+                        frame,
+                        f"{class_name} {confidence:.2f}",
+                        (x1, max(y1 - 8, 20)),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.6,
+                        (0, 255, 0),
+                        2,
+                    )
 
-# Cerrar el video
-video.release()
+            writer.write(frame)
+            frame_number += 1
+            if args.mostrar:
+                cv2.imshow("Deteccion de patentes", frame)
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    break
+            if frame_number % 100 == 0:
+                print(f"Fotogramas procesados: {frame_number}")
+    finally:
+        capture.release()
+        writer.release()
+        if args.mostrar:
+            cv2.destroyAllWindows()
 
-print("Procesamiento terminado.")
-print("Resultados guardados en detecciones.csv")
+    print(f"Video procesado guardado en: {output_path}")
+
+
+if __name__ == "__main__":
+    main()
